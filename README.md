@@ -1,238 +1,95 @@
-# Amazon Review Sentiment Analysis on Snowflake
+# AI Sentiment Analysis in Snowflake: Amazon reviews with Cortex AI_SENTIMENT and Streamlit
 
-Build an end-to-end Amazon Review Sentiment Analysis solution in Snowflake using Marketplace data, Cortex AI `AI_SENTIMENT`, SQL analytics, and Streamlit.
+**Turn thousands of Amazon product reviews into overall and aspect-level sentiment (quality, value, usability, durability, packaging) with Snowflake Cortex `AI_SENTIMENT`, flag reviews where the stars don't match the words, and explore it all in a Streamlit dashboard.** Data comes free from Snowflake Marketplace.
 
-![CProject Intro](docs/project_image.png)
+![Project overview](docs/project_image.png)
 
-## Project Goal
-
-Customer reviews contain valuable product feedback, but manually reading thousands of reviews is slow and inconsistent.
-
-This project shows how to:
-
-**Marketplace Data → Sample Reviews → AI_SENTIMENT → Analytics Views → Streamlit Dashboard**
-
-The goal is to convert unstructured customer feedback into structured sentiment insights that can be explored at product and aspect level.
+▶️ **Video walkthrough:** [AI Sentiment Analysis Dashboard in Snowflake](https://youtu.be/nfCa2VROUkI)
 
 ---
 
-## Project Flow
+## What this project does
 
-```text
-Amazon Marketplace Data
-        ↓
-Review Sample
-        ↓
-Snowflake Cortex AI
-        ↓
-AI_SENTIMENT
-        ↓
-Analysis Tables
-        ↓
-SQL Views
-        ↓
-Streamlit Dashboard
+**Marketplace data → review sample → `AI_SENTIMENT` → analysis table → views → Streamlit**
+
+- Reads products and reviews from the **Amazon Best Sellers Ratings and Reviews** Marketplace listing.
+- Builds a balanced, cost-capped sample: up to 500 reviews, at most 20 per product.
+- A stored procedure sends only not-yet-analysed reviews to `AI_SENTIMENT`, in batches you choose, and stores the overall sentiment plus 5 aspect sentiments. Sentiment is computed once, so the dashboard never calls Cortex on refresh.
+- It compares stars with the written sentiment (`RATING_SENTIMENT_MATCH`, `MISMATCH_TYPE`) and sets `REQUIRES_ATTENTION` on reviews worth a look.
+- Four views feed a Streamlit app with Overview, Product Analysis and live-analysis tabs.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    MP[("Marketplace<br/>AMAZON_BEST_SELLERS_RATINGS_AND_REVIEWS<br/>PRODUCTS · REVIEWS")] --> S[("REVIEW_SAMPLE<br/>≤500 reviews, ≤20 per product")]
+    S --> P["PROCESS_REVIEW_SENTIMENT(n)<br/>only unanalysed rows"]
+    P -->|AI_SENTIMENT<br/>overall + 5 aspects| A[("REVIEW_SENTIMENT_ANALYSIS")]
+    A --> V1[[VW_SENTIMENT_OVERVIEW]]
+    A --> V2[[VW_PRODUCT_SENTIMENT]]
+    A --> V3[[VW_ASPECT_SENTIMENT]]
+    A --> V4[[VW_RATING_MISMATCH]]
+    V1 & V2 & V3 & V4 --> UI["Streamlit<br/>Amazon Review Sentiment Analyzer"]
 ```
 
----
+## Prerequisites
 
-## What This Project Covers
+- A Snowflake account with `ACCOUNTADMIN` in a region where Cortex `AI_SENTIMENT` is available (or cross-region inference on).
+- The free Marketplace listing **Amazon Best Sellers Ratings and Reviews**, installed as database `AMAZON_BEST_SELLERS_RATINGS_AND_REVIEWS` (Data Products > Marketplace > search the name > Get).
+- Streamlit in Snowflake (or Snowflake CLI to deploy the app folder).
 
-- Read product and review data from Snowflake Marketplace
-- Create a cost-controlled review sample
-- Run overall sentiment analysis using `AI_SENTIMENT`
-- Perform aspect-level sentiment analysis
-- Compare star ratings with written sentiment
-- Identify negative reviews that may need attention
-- Create analytics views for reporting
-- Build an interactive Streamlit dashboard
+## Setup and run order
 
----
-
-## Repository Structure
-
-```text
-Amazon_sentiment_analysis_snowflake/
-│
-├── Review_analysis_app/
-│   │
-│   ├── .streamlit/
-│   │   ├── .folder
-│   │   └── config.toml
-│   │
-│   ├── .folder
-│   ├── pyproject.toml
-│   ├── snowflake.yml
-│   └── streamlit_app.py
-│
-├── docs/
-│   ├── .folder
-│   └── project_image.png
-│
-├── sql/
-│   ├── .folder
-│   ├── 01_account_setup.sql
-│   ├── 02_inspect_marketplace_data.sql
-│   ├── 03_create_review_sample.sql
-│   ├── 04_test_sentiment.sql
-│   ├── 05_create_analysis_table.sql
-│   ├── 06_create_processing_procedure.sql
-│   ├── 07_run_analysis.sql
-│   └── 08_create_views.sql
-│
-├── README.md
-└── cleanup.sql
+```bash
+git clone https://github.com/deept-agl/Amazon_sentiment_analysis_snowflake.git
 ```
 
----
+| # | File | What happens |
+|---|---|---|
+| 1 | `sql/01_account_setup.sql` | Warehouse `AMAZON_SENTIMENT_WH`, database `AMAZON_SENTIMENT_DB`, schema `ANALYTICS`, and the `CORTEX_USER` grant. |
+| 2 | `sql/02_inspect_marketplace_data.sql` | Row counts, empty or very short reviews, star distribution and verified purchases. Read-only. |
+| 3 | `sql/03_create_review_sample.sql` | Builds `REVIEW_SAMPLE` from valid reviews joined to products. |
+| 4 | `sql/04_test_sentiment.sql` | Tries `AI_SENTIMENT` on 5 reviews, overall and with the 5 aspects, so you see the result shape. |
+| 5 | `sql/05_create_analysis_table.sql` | Creates `REVIEW_SENTIMENT_ANALYSIS`. |
+| 6 | `sql/06_create_processing_procedure.sql` | Creates `PROCESS_REVIEW_SENTIMENT(P_LIMIT)`. |
+| 7 | `sql/07_run_analysis.sql` | Runs 10 reviews, checks them, then 100 more, and shows progress. Repeat the `CALL` until the sample is done. |
+| 8 | `sql/08_create_views.sql` | Creates the 4 dashboard views. |
+| 9 | `Review_analysis_app/` | Create a Streamlit app in Snowsight with `streamlit_app.py` (database `AMAZON_SENTIMENT_DB`, schema `ANALYTICS`, warehouse `AMAZON_SENTIMENT_WH`), or run `snow streamlit deploy` from that folder. |
 
-## Run the Project
+No secrets or config files: the app uses the active Snowflake session.
 
-### 1. Account Setup
+## Expected output
 
-Run:
+- `REVIEW_SAMPLE` with up to 500 rows.
+- After step 7, each analysed review has `OVERALL_SENTIMENT` (positive, negative, neutral or mixed) and the 5 aspect columns. Aspects a review doesn't mention come back as not applicable.
+- Reviews like 5 stars with negative text show `RATING_SENTIMENT_MATCH = FALSE` and a `MISMATCH_TYPE`.
+- The dashboard shows the sentiment split, stars vs sentiment, aspect sentiment, and a per-product drill-down.
 
-```text
-sql/01_account_setup.sql
-```
+## Troubleshooting
 
-Creates the required Snowflake objects and environment.
-
-### 2. Inspect Marketplace Data
-
-Run:
-
-```text
-sql/02_inspect_marketplace_data.sql
-```
-
-Review the available product and customer review data.
-
-### 3. Create Review Sample
-
-Run:
-
-```text
-sql/03_create_review_sample.sql
-```
-
-Creates a manageable review sample for sentiment processing.
-
-### 4. Test Cortex AI Sentiment
-
-Run:
-
-```text
-sql/04_test_sentiment.sql
-```
-
-Validates `AI_SENTIMENT` on sample review text.
-
-### 5. Create Analysis Table
-
-Run:
-
-```text
-sql/05_create_analysis_table.sql
-```
-
-Creates the structured table used to store sentiment results.
-
-### 6. Create Processing Procedure
-
-Run:
-
-```text
-sql/06_create_processing_procedure.sql
-```
-
-Creates the procedure used to process review sentiment.
-
-### 7. Run Sentiment Analysis
-
-Run:
-
-```text
-sql/07_run_analysis.sql
-```
-
-Executes the sentiment pipeline.
-
-### 8. Create Analytics Views
-
-Run:
-
-```text
-sql/08_create_views.sql
-```
-
-Creates views used by the Streamlit dashboard.
-
-### 9. Run Streamlit App
-
-The Streamlit application is available under:
-
-```text
-Review_analysis_app/
-```
-
-Main file:
-
-```text
-Review_analysis_app/streamlit_app.py
-```
-
----
-
-## Key Insights
-
-The project helps answer questions such as:
-
-- Which products have the most negative reviews?
-- Which product aspects are driving negative sentiment?
-- Do star ratings match the written review sentiment?
-- Which reviews should be prioritized for investigation?
-- What are the overall sentiment trends across products?
-
----
-
-## Tech Stack
-
-- Snowflake
-- Snowflake Marketplace
-- Snowflake Cortex AI
-- `AI_SENTIMENT`
-- SQL
-- Stored Procedures
-- Streamlit
-
----
+| Problem | Fix |
+|---|---|
+| `Database 'AMAZON_BEST_SELLERS_RATINGS_AND_REVIEWS' does not exist` | Get the Marketplace listing first and keep that database name, or edit the name in `02` and `03`. |
+| `Unknown function AI_SENTIMENT` | Cortex isn't available in your region. Run `ALTER ACCOUNT SET CORTEX_ENABLED_CROSS_REGION = 'ANY_REGION';` |
+| Dashboard says to run the procedure first | `REVIEW_SENTIMENT_ANALYSIS` is empty. Run `CALL AMAZON_SENTIMENT_DB.ANALYTICS.PROCESS_REVIEW_SENTIMENT(10);` |
+| Worried about cost | Keep the batch size small. Each review is analysed once, and re-running the procedure skips analysed reviews. |
 
 ## Cleanup
 
-To remove the project objects, run:
+Run `cleanup.sql` (drops the schema, database and warehouse). Remove the Marketplace database under Data Products if you no longer need it.
 
-```text
-cleanup.sql
-```
+## What you'll learn
 
----
+- Using Snowflake Marketplace data with no ingestion
+- Cortex `AI_SENTIMENT` for overall and aspect-based sentiment
+- Cost control: sampling, batching and storing AI results once
+- Building a Streamlit in Snowflake dashboard on top of views
+## More from DeeptiBuilds
 
-## Key Takeaway
+I build real Snowflake, data engineering and Gen AI projects every week and share the code here.
 
-This project demonstrates how Snowflake Cortex AI can turn large volumes of unstructured review text into structured, queryable sentiment insights.
+[![YouTube](https://img.shields.io/badge/YouTube-@DeeptiBuilds-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@DeeptiBuilds)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-Deepti%20Agrawal-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/deeptiagrawal29)
+[![Medium](https://img.shields.io/badge/Medium-Articles-000000?style=for-the-badge&logo=medium&logoColor=white)](https://medium.com/@deepti.agl2912)
 
-Instead of manually reading reviews:
-
-```text
-Reviews → AI Sentiment → Structured Insights → Dashboard
-```
-
----
-
-## Connect
-
-YouTube: https://youtube.com/@DeeptiBuilds  
-LinkedIn: https://linkedin.com/in/deeptiagrawal29  
-GitHub: https://github.com/deept-agl  
-Medium: https://medium.com/@deepti.agl2912
+If this helped, a ⭐ on the repo helps other people find it.
